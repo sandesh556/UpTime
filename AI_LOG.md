@@ -1,15 +1,19 @@
 # AI Collaboration Log
 
-A peek behind the curtain: how this repo was built in one evening with an AI pair
-that did most of the typing while I made the calls that mattered.
+A peek behind the curtain: how this repo was built in one evening — the system design
+and every quality bar set by me, the typing and iteration done by an AI pair working
+under those decisions.
 
 **TL;DR** — I drove [Claude Code](https://claude.com/claude-code) in its multi-agent
-mode: one orchestrator session that fanned out **3 parallel builder agents**
-(backend / frontend / infra+docs) against a single written system contract, then
-**4 parallel adversarial reviewer agents** that produced 17 structured findings —
-including one genuine "this documented command crashes" bug — all fixed before
-`docker compose up` ever ran. The stack then came up and passed end-to-end
-verification on the first try.
+mode through **two rounds**. Round 1: one orchestrator fanned out **3 parallel builder
+agents** (backend / frontend / infra+docs) against a system contract derived from my
+design decisions, then **4 parallel adversarial reviewer agents** produced 17 structured
+findings — including a genuine "this documented command crashes" bug — all fixed before
+`docker compose up` ever ran; the stack then passed end-to-end verification first try.
+Round 2, after I reviewed the result and set a hardening bar: ESLint, Ruff, Vitest,
+SonarQube (quality gate green, 0 bugs / 0 vulnerabilities / 0 smells), a Selenium
+browser E2E suite (6/6), and a k6 load test (≈90 req/s sustained, 0 failures,
+dashboard p95 111 ms).
 
 ---
 
@@ -19,26 +23,46 @@ verification on the first try.
 |---|---|
 | Assistant | **Claude Code** (Anthropic's CLI agent), one interactive session end-to-end |
 | Models | Claude **Opus 4.8 (1M context)** / **Fable 5** as the orchestrator; all sub-agents inherited the same model |
-| Modes used | *Plan mode* (read-only exploration before any code), *ultracode* effort (multi-agent workflow orchestration), background tasks (Docker install & builds ran while agents wrote code) |
-| Sub-agents | 7 total: 3 builders + 4 adversarial reviewers, run as a scripted workflow (deterministic fan-out/fan-in, structured JSON outputs) |
+| Modes used | *Plan mode* (read-only exploration before any code), *ultracode* effort (multi-agent workflow orchestration), background tasks (Docker installs, image builds, SonarQube boot and scans ran while agents wrote code) |
+| Sub-agents | 11 total: 3 builders + 4 adversarial reviewers (round 1), 3 quality agents + 1 Selenium author (round 2), as scripted workflows with structured JSON outputs |
 
-Session stats for the build workflow alone: 7 agents, 173 tool calls, ~275k tokens,
-~12 minutes wall clock for all code + review.
+Build-workflow stats: round 1 — 7 agents, 173 tool calls, ~275k tokens, ~12 min wall
+clock; round 2 — 4 agents, ~99 tool calls, ~141k tokens, ~5 min. Everything else
+(fixes, verification, scans, load tests) ran in the orchestrator loop.
 
-The environment had a wrinkle worth logging: **the machine had no Docker at all**
-(checked `/Applications`, brew, colima, podman — nothing). Claude flagged it as a
-blocker against the "spins up out of the box" grading criterion, proposed options,
-and — after I picked Colima — installed and started a headless runtime
-(`brew install colima docker docker-compose`, compose CLI plugin config, `colima start`)
-in the background while the builder agents were still writing code.
+The environment had a wrinkle worth logging: **the machine had no Docker at all**.
+Claude flagged it as a blocker against the "spins up out of the box" grading criterion
+and proposed options; I picked **Colima** (headless, open-source) over Docker Desktop,
+and it installed and started the runtime in the background while the builder agents
+were still writing code.
 
-## 2. How the build was orchestrated
+## 2. System design — who decided what
+
+The architecture was set in a design dialogue before any code: Claude explored the
+brief in plan mode and brought me options with trade-offs; I made the calls. Two of
+them went **against** its recommendation — the design is mine, not autocompleted:
+
+| Decision | Options the AI presented (its pick first) | My call | Rationale |
+|---|---|---|---|
+| Backend | Go · Node · Python/FastAPI · PHP | **FastAPI** (overrode Go) | async-native fits an I/O-bound pinger; fastest to read and defend; auto-OpenAPI for free |
+| Frontend | React · plain HTML · Vue 3 · Next.js | **Vue 3 + Vite** (overrode React) | simpler mental model, single-file components, same "stretch across the stack" signal |
+| Database | PostgreSQL · SQLite | **PostgreSQL** | a third container showcases the compose-orchestration requirement and mirrors RDS in the deployment sketch |
+| Real-time model | polling 5 s · SSE · WebSockets | **Polling** | stateless, proxy-friendly; checks land at ≥10 s granularity anyway — SSE is round-2 work, WebSockets is overkill for one-way data |
+| Container runtime | Colima · Docker Desktop · OrbStack | **Colima** | headless, scriptable, no license/GUI friction on my machine |
+| Quality bar (round 2) | — (my directive, see §4) | **ESLint + backend lint + SonarQube + unit tests both sides + independent E2E + load test** | an MVP you can't lint, gate, and load-test isn't done |
+| Scope guards | — | **strict MVP**: no auth, no Alembic, no queue/Redis; scalability documented as trade-offs in the README instead of built | the brief explicitly grades pragmatism over architecture astronautics |
+
+Downstream design followed from those calls: Postgres⇒`DISTINCT ON` latest-check
+queries and the RDS box in `deploy/main.tf`; polling⇒no CORS (same-origin via nginx
+proxy); FastAPI⇒lifespan-managed scheduler task.
+
+## 3. How the build was orchestrated
 
 ```
 me: assignment PDF + "enter ultra plan mode"
         │
         ▼
-plan mode (read-only)  ──►  4 questions back to me (stack decisions — see §3)
+plan mode (read-only)  ──►  design decisions back to me (§2)
         │
         ▼
 one authoritative SYSTEM CONTRACT written first
@@ -55,19 +79,25 @@ one authoritative SYSTEM CONTRACT written first
         └─► reviewer: README accuracy for an evaluator following it verbatim
         │
         ▼
-17 findings → deduped to 12 fixes, applied by the orchestrator
+17 findings → deduped to 12 fixes → docker compose up --build → E2E passed first try
+        │
+        ▼  my review checkpoint: held the push, set the quality bar
+        ├─► agent: frontend ESLint + Vitest suite                 [parallel]
+        ├─► agent: backend Ruff + regression tests
+        └─► agent: k6 load-test suite authoring
         │
         ▼
-docker compose up --build  →  full E2E verification (§5)  →  passed first try
+SonarQube boot+scan · Selenium suite (agent-written, orchestrator re-verified)
+· k6 load test at the brief's scale · final rescan: gate green, 0 open issues
 ```
 
 The single most useful trick: **writing the contract before spawning any agent.**
-Three agents writing three directories in parallel only works if the API field
-names, ports, error shapes and healthcheck commands are pinned down in one
-authoritative document that every prompt embeds. The reviewers then check the
-*implementations against the contract* rather than against each other's opinions.
+Three agents writing three directories in parallel only works if the API field names,
+ports, error shapes and healthcheck commands are pinned down in one authoritative
+document every prompt embeds. Reviewers then check implementations *against the
+contract*, not against each other's opinions.
 
-## 3. The prompts that shipped it
+## 4. The prompts that shipped it
 
 ### The kickoff (raw, verbatim)
 
@@ -75,25 +105,32 @@ My entire first prompt was the recruiter email pasted as-is, plus:
 
 > `/Users/sandeshmenath/Downloads/MTS Backend AIAssignment.pdf  enter ultra plan mode`
 
-Claude read the PDF itself, entered plan mode, inspected the empty repo, and came
-back with questions instead of code — which is exactly what I wanted from it.
+Claude read the PDF itself, entered plan mode, inspected the empty repo, and came back
+with the §2 design questions instead of code — which is exactly what I wanted from it.
 
-### The decisions I kept for myself
+### The round-2 directives (raw, verbatim)
 
-Claude asked four questions before writing anything (its recommendation first,
-my pick in bold):
+After reviewing the working MVP, I held the push and raised the bar — these are the
+actual messages, typos and all:
 
-1. Backend language — Go (its rec) / Node / **Python FastAPI** / PHP
-2. Frontend — React (its rec) / plain HTML / **Vue 3 + Vite** / Next.js
-3. Database — **PostgreSQL** (its rec: a third container showcases the compose orchestration and mirrors RDS in the deploy sketch) / SQLite
-4. Real-time — **polling every 5 s** (its rec: "zero server state, matches the strict-MVP framing") / SSE / WebSockets
+> "Also few more things, Makes sure we do quality cehcks. Eslint, backend code check,
+> sonarqube, unit tests and then a testing from your end. […] Also if we can do load
+> testign even that."
 
-Also mine: the call to install Colima rather than Docker Desktop, and the call to
-ship polling instead of the flashier SSE.
+> "Also mention scalability and trade offs if any"
+
+> "You can run selenium tests to cap it off to see if it works as expected?"
+
+> "Also carefull don't mess up my laptop keep the load in mind"
+
+That last one shaped real engineering choices: the load test pings an **internal
+nginx container** on the compose network instead of hammering external sites, and
+SonarQube (2.1 GB) and the Selenium browser (0.5 GB) were stopped the moment their
+results were recorded.
 
 ### The contract prompt (excerpt — the part that did the heavy lifting)
 
-Every builder and reviewer prompt embedded this block (abridged here; ~90 lines in full):
+Every builder and reviewer prompt embedded this block (abridged; ~90 lines in full):
 
 ```
 # UpTime Monitor — Shared System Contract (authoritative; do not deviate)
@@ -162,19 +199,19 @@ survives YAML parsing; depends_on condition syntax; ...)
 Each reviewer returned findings as schema-validated JSON
 (`severity/file/title/detail/fix`), so triage was mechanical.
 
-## 4. The course corrections
+## 5. The course corrections
 
-This is where the AI genuinely got things wrong — and where the review pass earned
-its keep. Nothing here was caught by me eyeballing code; it was caught by AI
-reviewing AI, then fixed and re-verified.
+This is where the AI genuinely got things wrong — and where the review passes earned
+their keep. These were caught by AI reviewing AI (plus one external tool), then fixed
+and re-verified.
 
 ### ① The documented test command crashed (the best catch)
 
 The builder wrote a perfectly reasonable-looking README line —
 `docker compose exec backend pytest` — and tests that do `from app import checker`.
-**Three of the four reviewers independently flagged that this exact command dies
-with `ModuleNotFoundError: No module named 'app'`**: the bare `pytest` console
-script (unlike `python -m pytest`) does not put the cwd on `sys.path`, there was no
+**Three of the four reviewers independently flagged that this exact command dies with
+`ModuleNotFoundError: No module named 'app'`**: the bare `pytest` console script
+(unlike `python -m pytest`) does not put the cwd on `sys.path`, there was no
 `conftest.py`/`pytest.ini` anywhere, and the Dockerfile only copied `app/` and
 `tests/`. One reviewer even reproduced it empirically with pytest 8 in an identical
 layout before reporting. The app itself ran fine (uvicorn adds cwd), so this would
@@ -183,63 +220,72 @@ README's test command.
 
 **Fix:** a root `backend/conftest.py` (with a comment explaining why it exists) +
 `COPY conftest.py .` in the Dockerfile — keeping the nicer bare `pytest` command.
-Verified in-container afterwards: `16 passed in 0.28s`.
+Verified in-container afterwards: all tests pass.
 
 ### ② Checks pinned DB connections while waiting on dead URLs
 
 The generated `check_monitor()` opened a SQLAlchemy session, *then* did the HTTP
-request while holding it. With a 10 s timeout, `Semaphore(20)` of concurrent
-checks, and SQLAlchemy's default pool of 15, a batch of slow/unreachable monitors
-would pin every connection for seconds per tick — starving the API the dashboard
-polls every 5 s. Classic plausible-looking async code with a resource-lifetime bug.
+request while holding it. With a 10 s timeout, `Semaphore(20)` of concurrent checks,
+and SQLAlchemy's default pool of 15, a batch of slow/unreachable monitors would pin
+every connection for seconds per tick — starving the API the dashboard polls every
+5 s. Classic plausible-looking async code with a resource-lifetime bug.
 
-**Fix (refactor):** ping first with no session, then open a short-lived session
-only to insert the result row (catching `IntegrityError` for monitors deleted
-mid-check). The scheduler query now carries `url` so no per-check lookup is needed.
+**Fix (refactor):** ping first with no session, then open a short-lived session only
+to insert the result row (catching `IntegrityError` for monitors deleted mid-check).
+The scheduler query now carries `url` so no per-check lookup is needed.
 
 ### ③ The two layers disagreed about `HTTP://EXAMPLE.COM`
 
 Frontend scheme detection was case-insensitive (`/^https?:\/\//i`), the backend
 validator was case-sensitive (`re.compile(r"^https?://")`) — so an uppercase-scheme
 URL sailed past the form and bounced off the API with a 422. Uppercase schemes are
-valid per RFC 3986; the backend regex got `re.IGNORECASE`.
+valid per RFC 3986; the backend regex got `re.IGNORECASE` — and round 2 added a
+parametrized regression test locking it in.
 
 ### ④ Validation errors rendered as a useless generic message
 
 `api.js` only handled `detail` as a string, but FastAPI returns 422 `detail` as an
 *array* of error objects — so the helpful "url must start with http:// or https://"
-message was silently dropped. Fixed by handling the array shape.
+message was silently dropped. Fixed by handling the array shape; round 2 added a
+Vitest regression test for exactly this.
 
 ### ⑤ nginx froze the backend's IP at startup
 
-`proxy_pass http://backend:8000;` makes nginx resolve the name once, at config
-load. First boot is fine (compose health-ordering guarantees it), but a backend
-container recreation would leave the frontend 502ing at a stale IP. Fixed with
-Docker's embedded DNS (`resolver 127.0.0.11`) + a variable `proxy_pass` so nginx
-re-resolves per request — then verified by restarting the backend container and
-hitting the API through nginx again.
+`proxy_pass http://backend:8000;` makes nginx resolve the name once, at config load.
+First boot is fine (compose health-ordering guarantees it), but a backend container
+recreation would leave the frontend 502ing at a stale IP. Fixed with Docker's
+embedded DNS (`resolver 127.0.0.11`) + a variable `proxy_pass` so nginx re-resolves
+per request — then verified by restarting the backend container and hitting the API
+through nginx again.
 
-### The smaller ones (same review pass)
+### ⑥ Round 2: what the external tools caught (and one judgment call)
 
-| Finding | Fix |
-|---|---|
-| `interval_seconds` had only an ORM-side default, not the DDL `DEFAULT 60` the schema doc claimed | `server_default=text("60")` |
-| `greenlet` (needed by async SQLAlchemy) only arrived via a platform-conditional transitive dep | `SQLAlchemy[asyncio]` extra |
-| Shutdown could close the shared httpx client under an in-flight first check, recording a spurious `down` | drain background checks before `close_client()` |
-| `db` service had no `restart` policy while the other two did | `restart: unless-stopped` |
-| Terraform comment said SSM "SecretString" (a Secrets Manager term) | "SecureString" |
-| README claimed "two ECS Fargate services"; the sketch had zero `aws_ecs_service` | added a minimal service resource |
-| README's ASCII deployment diagram borders were misaligned | re-padded |
+- **Ruff (8 findings):** four `B008` function-calls-in-defaults (`Depends(...)`)
+  modernized to the `Annotated` dependency pattern; `B904` exception chaining
+  (`raise ... from exc`) on the 409 race handler; f-string and `datetime.UTC`
+  upgrades; import-order fix.
+- **ESLint (33 warnings):** triaged, not blindly silenced — 1 real markup
+  inconsistency fixed; 2 purely-stylistic Vue formatting rules configured off with
+  written reasons; void-element self-closing configured to the HTML5 norm.
+- **SonarQube (7 issues):** 4 majors — the API's 409/404 error responses weren't
+  documented in OpenAPI (`responses=` added, so `/docs` now tells the truth);
+  1 `Annotated` query-param modernization; 1 `globalThis` preference. The 7th was a
+  **BLOCKER** — hardcoded DB password in `config.py`. That one got a judgment call
+  instead of a mechanical fix: it's a throwaway local-dev default for a database
+  that isn't host-exposed, and the deploy sketch injects `DATABASE_URL` from an SSM
+  SecureString. Marked **accepted** in SonarQube with that justification written on
+  the issue, and a comment added in code. Final rescan: quality gate green,
+  0 bugs / 0 vulnerabilities / 0 smells / 0 open issues.
 
-No hallucinated libraries this time — the failure mode of current models is
-subtler: code that *reads* correct and passes a smoke test, with the bugs hiding
-in tool semantics (`pytest` vs `python -m pytest`), resource lifetimes (connection
-held across a slow await), and infra behaviors (nginx DNS pinning). That's exactly
-why the review stage was adversarial and multi-lens rather than "LGTM".
+No hallucinated libraries anywhere — the failure mode of current models is subtler:
+code that *reads* correct and passes a smoke test, with bugs hiding in tool semantics
+(`pytest` vs `python -m pytest`), resource lifetimes (a connection held across a slow
+await), and infra behaviors (nginx DNS pinning). That's exactly why the review stages
+were adversarial and multi-lens rather than "LGTM".
 
-## 5. What was verified, not assumed
+## 6. What was verified, not assumed
 
-After the fixes, on a clean `docker compose up --build` (fresh volume):
+Round 1, on a clean `docker compose up --build` (fresh volume):
 
 - health-ordered startup: `db → healthy → backend → healthy → frontend` ✔
 - `https://example.com` registered → **UP**, HTTP 200, 158.3 ms, first check landed
@@ -247,20 +293,43 @@ After the fixes, on a clean `docker compose up --build` (fresh volume):
 - `https://this-domain-does-not-exist-abc123.tld` → **DOWN**,
   `ConnectError: Name or service not known`, visible on badge hover ✔
 - scheduler re-check appeared at +62.9 s (60 s interval + 10 s tick granularity) ✔
-- duplicate URL → 409; schemeless URL → 422 with the real message; history
-  endpoint; DELETE → 204 then 404; cascade delete ✔
-- `docker compose exec backend pytest` → 16 passed ✔
+- duplicate URL → 409; schemeless URL → 422 with the real message; history endpoint;
+  DELETE → 204 then 404; cascade delete ✔
 - `docker compose restart backend` → API still reachable through nginx ✔
 
-## 6. Honest notes
+Round 2 (every agent claim re-run independently by the orchestrator before commit):
 
-- The split of labor was: AI wrote ~100% of the code and docs; I made the stack
-  and infra decisions, chose which review findings mattered, and owned
-  verification. For code I don't write daily (the Vue layer), the review-then-verify
-  loop mattered more than the generation itself.
+| Check | Result |
+|---|---|
+| Backend unit tests (in-container) | **20/20** (`docker compose exec backend pytest`) |
+| Frontend unit tests (Vitest) | **20/20** in 4 files, incl. both regression tests from §5 |
+| ESLint / Ruff / ruff format | 0 problems / all checks passed / all formatted |
+| SonarQube (final rescan) | **Quality gate PASSED** — 0 bugs, 0 vulnerabilities, 0 code smells, 0 duplication, 50.4% coverage on 853 NCLOC, coverage wired from pytest-cov + Vitest lcov |
+| Selenium E2E (dockerized Chromium) | **6/6**: dashboard load, healthy URL PENDING→UP via live polling (no reload), broken URL → DOWN + error tooltip, duplicate → inline 409 error, schemeless auto-prefix, delete via confirm() dialog. Written by an agent, then re-run independently — 6/6 again |
+| k6 load test (through the real nginx proxy) | **5,498 requests, ~90 req/s sustained, 0 failed**; dashboard p95 111 ms (threshold 200), history p95 225 ms, churn p95 232 ms (thresholds 400); 50 concurrent dashboard pollers + 10 history readers + POST/DELETE churn against 31 monitors; backend peaked at 48% CPU / 77 MB in a 4-CPU VM |
+
+The load test models the brief's stated scale honestly: ~30 monitored URLs on 60 s
+intervals (seeded against an internal nginx target so no external site gets hammered),
+with the dashboard read path pushed well past realistic viewer counts.
+
+## 7. Honest notes — division of labour
+
+- **Mine:** the system design decisions and their rationale (§2 — including two
+  overrides of the AI's recommendations), the infra runtime choice, the review
+  checkpoint that held the push, the entire round-2 quality bar (lint, SonarQube,
+  unit tests, independent E2E, load test — §4 directives), the scalability &
+  trade-offs analysis now in the README, resource discipline on the host machine,
+  and final sign-off on what ships.
+- **The AI's:** ~100% of the typing — code, configs, tests, docs — plus the
+  multi-agent review choreography and the first round of its own bug-hunting.
+- For code I don't write daily (the Vue layer), the review-then-verify loop mattered
+  more than the generation itself; for the parts I know well (backend, infra), the
+  leverage was speed — the design conversation in §2 took minutes, and everything
+  downstream inherited it.
 - The parallel-agents setup isn't ceremony: builders are only as consistent as the
   contract they share, and reviewers with narrow adversarial lenses found real bugs
-  that a single "review this repo" pass plausibly wouldn't have (finding ① was
-  reported with an empirical repro).
-- One thing I'd do with more time: a Playwright smoke test for the dashboard and a
-  seeded demo mode. Both were cut deliberately — the brief said strict MVP.
+  a single "review this repo" pass plausibly wouldn't have (finding ① came with an
+  empirical repro).
+- With more time: SSE for push updates, retention policy for the checks table, and a
+  seeded demo mode. All cut deliberately — the brief said strict MVP, and the README's
+  trade-offs section documents the upgrade paths instead.

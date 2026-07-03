@@ -105,13 +105,19 @@ All backend settings have working defaults, so compose needs no `.env` file.
 
 Ports: frontend `3000 → 80` (nginx), backend `8000 → 8000` (uvicorn). Postgres is not exposed to the host.
 
-## Running tests
+## Tests & quality checks
 
-```bash
-docker compose exec backend pytest
-```
+Every layer has its own check, runnable independently:
 
-Backend unit tests cover check classification (2xx/3xx → up, 4xx/5xx/exceptions → down) and URL validation.
+| Layer | Command | What it covers |
+|---|---|---|
+| Backend unit tests (pytest) | `docker compose exec backend pytest` | check classification boundaries, URL validation (incl. case-insensitive schemes), error truncation — 20 tests |
+| Backend lint (Ruff) | `cd backend && ruff check .` | E/F/W/I/UP/B/SIM/C4 rule set, `ruff format --check .` clean |
+| Frontend unit tests (Vitest) | `cd frontend && npm run test` | relative-time helper, API error handling (incl. FastAPI 422 array shape), StatusBadge states, AddMonitorForm auto-prefix/error/emit — 20 tests |
+| Frontend lint (ESLint) | `cd frontend && npm run lint` | `eslint:recommended` + `vue/vue3-recommended` |
+| Browser E2E (Selenium) | see [`e2e/README.md`](e2e/README.md) | real-browser flows: add URL → badge flips PENDING→UP via live polling, broken URL → DOWN, duplicate error, delete |
+| Load test (k6) | see [`loadtest/README.md`](loadtest/README.md) | 50 concurrent dashboard pollers + history reads + registration churn through the nginx proxy |
+| Static analysis (SonarQube) | [`sonar-project.properties`](sonar-project.properties) | both codebases with unit-test coverage wired in |
 
 ## Deployment sketch
 
@@ -126,6 +132,37 @@ For a real deployment I'd keep the same three-piece shape and let AWS run it: bo
                                 │
                        logs → CloudWatch
 ```
+
+## Scalability & trade-offs
+
+Every choice below was made deliberately for the brief's scale (a few dozen URLs, checked
+every minute or so ≈ 0.5 checks/sec) — with a concrete upgrade path for when it's outgrown:
+
+- **In-process scheduler** (an asyncio task inside the API process): zero extra moving
+  parts, but one process must own it — run two backend replicas and every URL gets
+  checked twice. The upgrade path keeps Postgres as the coordinator: turn the due-monitor
+  query into a work queue (`SELECT … FOR UPDATE SKIP LOCKED`) so N replicas can share
+  checks safely, or split the checker into its own worker service. Both are schema-compatible
+  with what's here today.
+- **5 s dashboard polling** instead of SSE/WebSockets: stateless, proxy-friendly, and
+  checks only land at ≥10 s granularity anyway. Costs ~0.2 req/s per open dashboard;
+  worth revisiting (SSE first — it's one-directional data) only when concurrent viewers
+  number in the hundreds.
+- **One row per check, kept forever**: complete history with trivially simple writes.
+  At MVP scale that's ~43k rows/monitor/month — fine for Postgres with the
+  `(monitor_id, checked_at)` index. Past that: a nightly retention delete, then roll-up
+  aggregates (or partitioning/TimescaleDB) before the table becomes the biggest thing you own.
+- **Status derived from the latest check row** (`DISTINCT ON`) rather than a denormalized
+  `current_status` column: nothing to keep in sync, no update contention. If reads ever
+  dominate, maintain a `last_check_id` pointer on `monitors` — a one-migration change.
+- **Single uvicorn worker**: asyncio covers the I/O-bound workload (the load test below
+  holds 50 concurrent dashboard pollers with p95 well under the threshold on a laptop VM).
+  CPU saturation is solved horizontally (ECS `desired_count`) or with `--workers N` — but
+  note the scheduler point above before scaling out.
+- **`create_all` instead of Alembic**: right up until the first schema change after real
+  data exists — that's the day migrations get introduced, not before.
+- **No auth**: this is an internal status tool by assumption. Before any public exposure:
+  API keys at minimum, or park it behind an SSO proxy / ALB auth action.
 
 ## Project structure
 
