@@ -13,6 +13,21 @@ function formatResponseTime(ms) {
   return ms == null ? '—' : `${ms} ms`
 }
 
+/** Trailing-24h uptime, one decimal ("99.6%"); em dash when no data yet. */
+function formatUptime(value) {
+  return value == null ? '—' : `${value.toFixed(1)}%`
+}
+
+/** Tooltip for one tick: "<status_code or error> · <response time> · <time>". */
+function tickTitle(check) {
+  const outcome = check.status_code ?? check.error ?? 'no response'
+  const responseTime = formatResponseTime(check.response_time_ms)
+  const at = check.checked_at
+    ? new Date(check.checked_at).toLocaleTimeString()
+    : '—'
+  return `${outcome} · ${responseTime} · ${at}`
+}
+
 function confirmDelete(monitor) {
   const label = monitor.name || monitor.url
   if (globalThis.confirm(`Delete monitor "${label}"? Its check history will be removed.`)) {
@@ -28,6 +43,7 @@ function confirmDelete(monitor) {
         <tr>
           <th>Status</th>
           <th>Monitor</th>
+          <th>Uptime (24h)</th>
           <th>HTTP</th>
           <th>Response time</th>
           <th>Last checked</th>
@@ -36,7 +52,7 @@ function confirmDelete(monitor) {
       </thead>
       <tbody>
         <tr v-if="monitors.length === 0">
-          <td class="empty" colspan="6">
+          <td class="empty" colspan="7">
             {{ loading ? 'Loading monitors…' : 'No monitors yet — add your first URL above.' }}
           </td>
         </tr>
@@ -49,6 +65,19 @@ function confirmDelete(monitor) {
             <a class="url" :href="monitor.url" target="_blank" rel="noopener noreferrer">
               {{ monitor.url }}
             </a>
+          </td>
+          <td class="uptime-cell">
+            <span class="uptime-chip">{{ formatUptime(monitor.uptime_24h) }}</span>
+            <!-- One tick per recent check, oldest on the left. -->
+            <div v-if="(monitor.recent_checks ?? []).length" class="tick-bar">
+              <div
+                v-for="(check, index) in monitor.recent_checks"
+                :key="index"
+                class="tick"
+                :class="check.ok ? 'ok' : 'fail'"
+                :title="tickTitle(check)"
+              />
+            </div>
           </td>
           <td>{{ monitor.last_status_code ?? '—' }}</td>
           <td>{{ formatResponseTime(monitor.last_response_time_ms) }}</td>
@@ -112,6 +141,41 @@ tbody tr:last-child td {
   font-size: 0.8rem;
   color: var(--text-muted);
   word-break: break-all;
+}
+
+.uptime-cell {
+  min-width: 110px;
+}
+
+.uptime-chip {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--bg);
+}
+
+.tick-bar {
+  display: flex;
+  gap: 2px;
+  margin-top: 0.4rem;
+}
+
+.tick {
+  width: 6px;
+  height: 14px;
+  border-radius: 2px;
+}
+
+.tick.ok {
+  background: var(--up);
+}
+
+.tick.fail {
+  background: var(--down);
 }
 
 .actions {

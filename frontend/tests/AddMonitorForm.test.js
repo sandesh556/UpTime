@@ -70,4 +70,34 @@ describe('AddMonitorForm', () => {
     expect(wrapper.find('.form-error').exists()).toBe(false)
     expect(wrapper.emitted('added')).toHaveLength(1)
   })
+
+  it('omits the interval from the payload when the field is left empty', async () => {
+    createMonitor.mockResolvedValue({ id: 1 })
+
+    await submitForm('example.com')
+
+    // No intervalSeconds key at all — the backend default must apply.
+    expect(createMonitor).toHaveBeenCalledWith({
+      url: 'https://example.com',
+      name: '',
+    })
+  })
+
+  it('sends the interval as an integer when the field is filled', async () => {
+    createMonitor.mockResolvedValue({ id: 1 })
+
+    const wrapper = mount(AddMonitorForm)
+    await wrapper.find('.url-input').setValue('example.com')
+    await wrapper.find('.interval-input').setValue('120')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(createMonitor).toHaveBeenCalledWith({
+      url: 'https://example.com',
+      name: '',
+      intervalSeconds: 120,
+    })
+    // The interval field is cleared alongside the others on success.
+    expect(wrapper.find('.interval-input').element.value).toBe('')
+  })
 })

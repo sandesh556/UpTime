@@ -47,6 +47,25 @@ describe('api', () => {
     })
   })
 
+  it('includes interval_seconds only when an interval is provided', async () => {
+    fetch.mockResolvedValue(
+      fakeResponse({ status: 201, json: () => Promise.resolve({ id: 3 }) })
+    )
+
+    await createMonitor({
+      url: 'https://example.com',
+      name: '',
+      intervalSeconds: 120,
+    })
+
+    const [, options] = fetch.mock.calls[0]
+    expect(JSON.parse(options.body)).toEqual({
+      url: 'https://example.com',
+      name: null,
+      interval_seconds: 120,
+    })
+  })
+
   it('returns null for a 204 No Content response', async () => {
     fetch.mockResolvedValue(fakeResponse({ status: 204 }))
 

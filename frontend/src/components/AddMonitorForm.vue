@@ -6,6 +6,7 @@ const emit = defineEmits(['added'])
 
 const url = ref('')
 const name = ref('')
+const interval = ref('')
 const error = ref('')
 const submitting = ref(false)
 
@@ -21,12 +22,24 @@ async function submit() {
   const finalUrl = normalizeUrl(url.value)
   if (!finalUrl) return
 
+  const payload = { url: finalUrl, name: name.value.trim() }
+  // The interval is optional: include it only when the user filled it in,
+  // and always as an integer number of seconds.
+  const rawInterval = String(interval.value).trim()
+  if (rawInterval !== '') {
+    const parsed = Number.parseInt(rawInterval, 10)
+    if (Number.isFinite(parsed)) {
+      payload.intervalSeconds = parsed
+    }
+  }
+
   submitting.value = true
   error.value = ''
   try {
-    await createMonitor({ url: finalUrl, name: name.value.trim() })
+    await createMonitor(payload)
     url.value = ''
     name.value = ''
+    interval.value = ''
     emit('added')
   } catch (err) {
     error.value = err.message || 'Failed to add monitor.'
@@ -54,6 +67,19 @@ async function submit() {
         placeholder="Name (optional)"
         aria-label="Monitor name"
       />
+      <label class="interval-field">
+        <span class="interval-label">Interval (s)</span>
+        <input
+          v-model="interval"
+          class="input interval-input"
+          type="number"
+          min="10"
+          max="3600"
+          step="1"
+          placeholder="60"
+          aria-label="Check interval in seconds"
+        />
+      </label>
       <button class="submit" type="submit" :disabled="submitting">
         {{ submitting ? 'Adding…' : 'Add monitor' }}
       </button>
@@ -96,6 +122,22 @@ async function submit() {
 
 .name-input {
   flex: 1 1 160px;
+}
+
+.interval-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.interval-label {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.interval-input {
+  width: 5.5rem;
 }
 
 .submit {

@@ -37,10 +37,16 @@ export function getMonitors() {
   return request('/monitors')
 }
 
-export function createMonitor({ url, name }) {
+export function createMonitor({ url, name, intervalSeconds }) {
+  const body = { url, name: name || null }
+  // Only send interval_seconds when the user actually chose one, so the
+  // backend default applies otherwise.
+  if (intervalSeconds != null) {
+    body.interval_seconds = intervalSeconds
+  }
   return request('/monitors', {
     method: 'POST',
-    body: JSON.stringify({ url, name: name || null }),
+    body: JSON.stringify(body),
   })
 }
 
