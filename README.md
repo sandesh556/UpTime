@@ -183,10 +183,14 @@ every minute or so ≈ 0.5 checks/sec) — with a concrete upgrade path for when
 
 ```
 UpTime/
-├── backend/            # FastAPI app: API, models, scheduler, tests
-├── frontend/           # Vue 3 + Vite SPA, served by nginx in the container
-├── deploy/main.tf      # illustrative IaC sketch (see Deployment sketch)
-├── docker-compose.yml  # db + backend + frontend, healthcheck-ordered startup
+├── backend/                  # FastAPI app: API, models, scheduler, SSE, webhooks + 57 tests
+├── frontend/                 # Vue 3 + Vite SPA (43 tests), served by nginx in the container
+├── e2e/                      # Selenium browser suite (8 tests, dockerized Chromium)
+├── loadtest/                 # k6 scenarios + seed/cleanup scripts (internal target)
+├── deploy/main.tf            # illustrative IaC sketch (see Deployment sketch)
+├── docker-compose.yml        # db + backend + frontend, healthcheck-ordered startup
+├── sonar-project.properties  # SonarQube config with coverage wiring
+├── AI_LOG.md                 # the AI collaboration log (see below)
 └── README.md
 ```
 
