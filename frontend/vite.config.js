@@ -8,4 +8,10 @@ export default defineConfig({
       '/api': 'http://localhost:8000',
     },
   },
+  test: {
+    environment: 'jsdom',
+    coverage: {
+      reporter: ['text', 'lcov'],
+    },
+  },
 })
