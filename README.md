@@ -1,6 +1,6 @@
 # UpTime — a minimal uptime monitor
 
-Register a URL and UpTime pings it on a schedule, records every check (HTTP status, response time, errors) in PostgreSQL, and shows live up/down state on a dashboard. A background scheduler in the FastAPI backend does the pinging; the Vue 3 SPA polls the API and renders status badges. Everything runs with one Docker Compose command.
+Register a URL and UpTime pings it on a schedule, records every check (HTTP status, response time, errors) in PostgreSQL, and shows live up/down state on a dashboard. A background scheduler in the FastAPI backend does the pinging; the Vue 3 SPA gets updates pushed over SSE (with polling as fallback) and renders status badges, 24h-uptime chips, and per-monitor check-history tick-bars. Optional webhook alerts fire whenever a monitor flips up ↔ down. Everything runs with one Docker Compose command.
 
 **Stack:** FastAPI · Vue 3 · PostgreSQL · Docker Compose
 
@@ -45,8 +45,9 @@ A second later, `curl -s http://localhost:8000/api/monitors` shows the result of
 
 For the broken domain, `status` is `"down"`, `last_status_code` is `null`, and `last_error` holds a short message.
 
-4. After the immediate first check, each URL is re-checked every `interval_seconds` (default 60), and the dashboard refreshes itself every 5 s — so state changes appear without a manual reload.
-5. To watch a monitor flip state: registering a host server (e.g. `python3 -m http.server 8099` on your machine) won't work, because `localhost` inside the container is not your host. Instead, register `https://httpstat.us/503` to get a reliable DOWN (5xx), or simply delete and re-add a monitor to watch it go pending → up.
+4. After the immediate first check, each URL is re-checked every `interval_seconds` (default 60, settable per monitor in the add form). State changes appear without a manual reload: check results are pushed to the dashboard over SSE (the header shows a green "live" dot), with 5 s polling as automatic fallback.
+5. Optional — webhook alerts: start with `WEBHOOK_URL=https://webhook.site/<your-id> docker compose up -d`, then stop/start something a monitor watches. Every up ↔ down flip POSTs a `monitor.state_changed` JSON payload there.
+6. To watch a monitor flip state: registering a host server (e.g. `python3 -m http.server 8099` on your machine) won't work, because `localhost` inside the container is not your host. Instead, register `https://httpstat.us/503` to get a reliable DOWN (5xx), or simply delete and re-add a monitor to watch it go pending → up.
 
 ## Architecture
 
@@ -64,7 +65,8 @@ flowchart LR
 - **Status derivation:** a monitor is `up` if its latest check was ok, `down` if not, `pending` if it has no checks yet. No extra state column — status is always derived from the latest check row.
 - **History:** one row per check in the `checks` table, indexed on `(monitor_id, checked_at)`; deleting a monitor cascades to its checks.
 - **Fault tolerance:** the scheduler loop catches and logs all exceptions per iteration, so one bad URL or a transient DB error never kills monitoring.
-- **Frontend polling:** the SPA re-fetches `/api/monitors` every 5 s. For an MVP dashboard, polling beats WebSockets on simplicity — checks land at ≥10 s granularity anyway, so 5 s polling never shows stale state for long.
+- **Live updates over SSE, polling as fallback:** every completed check (and every monitor create/delete) publishes a `refresh` event on `GET /api/events`; the SPA holds one EventSource and re-fetches on each event (debounced 300 ms). While the stream is connected the safety poll relaxes to 30 s; if it drops, the SPA falls back to 5 s polling and the header indicator switches from "live" to "polling". nginx proxies the stream with buffering off.
+- **Webhook alerts:** when a check flips a monitor's state (up ↔ down), the backend POSTs a `monitor.state_changed` JSON payload to `WEBHOOK_URL` (fire-and-forget, 5 s timeout, failures only logged — a dead webhook can never affect checking). Empty `WEBHOOK_URL` disables the feature.
 - **Same-origin API:** the SPA calls relative `/api` URLs; nginx (in the container) and Vite (in dev) proxy them to the backend, so there's no CORS configuration at all.
 
 ## API reference
@@ -72,12 +74,21 @@ flowchart LR
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/health` | Liveness probe → `{"status": "ok"}` |
-| GET | `/api/monitors` | All monitors with derived status, ordered by creation time |
-| POST | `/api/monitors` | Register a URL → 201; 409 on duplicate URL; 422 on invalid URL |
+| GET | `/api/monitors` | All monitors with derived status, trailing-24h uptime % and the last 20 checks (`recent_checks`, oldest → newest), ordered by creation time — 3 queries total regardless of monitor count |
+| POST | `/api/monitors` | Register a URL (optional `name`, `interval_seconds` 10–3600) → 201; 409 on duplicate URL; 422 on invalid URL |
 | GET | `/api/monitors/{id}/checks?limit=N` | Check history, newest first (default 50, max 500); 404 if unknown |
 | DELETE | `/api/monitors/{id}` | Delete monitor + its checks → 204; 404 if unknown |
+| GET | `/api/events` | Server-Sent Events stream: a `refresh` event (`{"reason": "check"\|"created"\|"deleted", "monitor_id": N}`) after every check and monitor change; 15 s keep-alive heartbeats |
 
 Errors use FastAPI's standard `{"detail": "..."}` shape.
+
+Webhook payload (POSTed to `WEBHOOK_URL` on every up ↔ down transition):
+
+```json
+{"event": "monitor.state_changed", "monitor_id": 1, "url": "https://example.com",
+ "name": "Example", "previous": "up", "current": "down", "status_code": null,
+ "response_time_ms": null, "error": "ConnectError: ...", "checked_at": "2026-07-03T12:00:00Z"}
+```
 
 Example — recent checks for monitor 1:
 
@@ -102,6 +113,7 @@ All backend settings have working defaults, so compose needs no `.env` file.
 | `CHECK_TICK_SECONDS` | `10` | How often the scheduler looks for due monitors |
 | `DEFAULT_CHECK_INTERVAL_SECONDS` | `60` | Interval for monitors created without one |
 | `HTTP_TIMEOUT_SECONDS` | `10` | Per-request timeout for checks |
+| `WEBHOOK_URL` | *(empty = off)* | POST target for `monitor.state_changed` alerts on up ↔ down flips |
 
 Ports: frontend `3000 → 80` (nginx), backend `8000 → 8000` (uvicorn). Postgres is not exposed to the host.
 
@@ -111,13 +123,13 @@ Every layer has its own check, runnable independently:
 
 | Layer | Command | What it covers |
 |---|---|---|
-| Backend unit tests (pytest) | `docker compose exec backend pytest` | check classification boundaries, URL validation (incl. case-insensitive schemes), error truncation — 20 tests |
+| Backend tests (pytest) | `docker compose exec backend pytest` | 57 tests: pure-logic (classification boundaries, URL validation, webhook transitions/payload, SSE broadcaster, scheduler failure paths, init_db retry) + DB-backed API integration tests (CRUD, 409/422/404, uptime aggregation, tick-bar ordering, cascade delete) — 95% coverage |
 | Backend lint (Ruff) | `cd backend && ruff check .` | E/F/W/I/UP/B/SIM/C4 rule set, `ruff format --check .` clean |
-| Frontend unit tests (Vitest) | `cd frontend && npm run test` | relative-time helper, API error handling (incl. FastAPI 422 array shape), StatusBadge states, AddMonitorForm auto-prefix/error/emit — 20 tests |
+| Frontend unit tests (Vitest) | `cd frontend && npm run test` | relative-time helper, API error handling (incl. FastAPI 422 array shape), StatusBadge states, AddMonitorForm auto-prefix/interval/error/emit, uptime chips + tick-bars, full App.vue incl. SSE wiring via a fake EventSource (debounce, live/polling fallback, cleanup) — 43 tests, 97% line coverage |
 | Frontend lint (ESLint) | `cd frontend && npm run lint` | `eslint:recommended` + `vue/vue3-recommended` |
-| Browser E2E (Selenium) | see [`e2e/README.md`](e2e/README.md) | real-browser flows: add URL → badge flips PENDING→UP via live polling, broken URL → DOWN, duplicate error, delete |
+| Browser E2E (Selenium) | see [`e2e/README.md`](e2e/README.md) | 8 real-browser flows: add URL → badge flips PENDING→UP live, broken URL → DOWN + error tooltip, duplicate error, delete, SSE "live" indicator, uptime chips + tick-bars |
 | Load test (k6) | see [`loadtest/README.md`](loadtest/README.md) | 50 concurrent dashboard pollers + history reads + registration churn through the nginx proxy |
-| Static analysis (SonarQube) | [`sonar-project.properties`](sonar-project.properties) | both codebases with unit-test coverage wired in |
+| Static analysis (SonarQube) | [`sonar-project.properties`](sonar-project.properties) | both codebases with test coverage wired in — quality gate green: 0 bugs, 0 vulnerabilities, 0 code smells, 0 duplication, 95.8% coverage |
 
 ## Deployment sketch
 
@@ -144,10 +156,13 @@ every minute or so ≈ 0.5 checks/sec) — with a concrete upgrade path for when
   query into a work queue (`SELECT … FOR UPDATE SKIP LOCKED`) so N replicas can share
   checks safely, or split the checker into its own worker service. Both are schema-compatible
   with what's here today.
-- **5 s dashboard polling** instead of SSE/WebSockets: stateless, proxy-friendly, and
-  checks only land at ≥10 s granularity anyway. Costs ~0.2 req/s per open dashboard;
-  worth revisiting (SSE first — it's one-directional data) only when concurrent viewers
-  number in the hundreds.
+- **Polling first, SSE second**: v1 shipped with 5 s polling (stateless, proxy-friendly,
+  and checks land at ≥10 s granularity anyway); SSE was documented here as the upgrade
+  path and then implemented exactly that way — a `refresh` event stream the SPA reacts
+  to, with polling retained as automatic fallback. WebSockets remain unjustified:
+  nothing flows client → server in real time. The SSE broadcaster is in-process, so
+  multiple backend replicas would each hold their own subscriber set — fan-out via
+  Postgres LISTEN/NOTIFY or Redis pub/sub is the scale-out path.
 - **One row per check, kept forever**: complete history with trivially simple writes.
   At MVP scale that's ~43k rows/monitor/month — fine for Postgres with the
   `(monitor_id, checked_at)` index. Past that: a nightly retention delete, then roll-up

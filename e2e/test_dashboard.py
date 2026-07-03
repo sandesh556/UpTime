@@ -19,7 +19,7 @@ POLL_TIMEOUT = 10  # one UI poll cycle, with headroom
 IGNORED = (StaleElementReferenceException,)
 
 # Column order in MonitorTable.vue.
-COL_STATUS, COL_MONITOR, COL_HTTP, COL_RESPONSE, COL_CHECKED, COL_ACTIONS = range(6)
+COL_STATUS, COL_MONITOR, COL_UPTIME, COL_HTTP, COL_RESPONSE, COL_CHECKED, COL_ACTIONS = range(7)
 
 
 def healthy_url(marker):
@@ -162,6 +162,54 @@ def test_schemeless_input_auto_prefixes(driver, ui_url, marker):
     row = find_row(driver, f"example.org/?e2e={marker}")
     href = row.find_element(By.CSS_SELECTOR, "a.url").get_attribute("href")
     assert href.startswith("https://example.org"), f"expected https:// prefix, got {href!r}"
+
+
+def test_uptime_chip_and_tick_bar_render(driver, ui_url, api, marker):
+    """Round-3 polish: once a monitor has checks, its row shows a 24h-uptime
+    percentage chip and at least one green tick in the history bar."""
+    url = healthy_url(marker)
+    status, _ = api.create_monitor(url, name="e2e-healthy")
+    assert status in (201, 409), f"unexpected setup status {status}"
+
+    open_dashboard(driver, ui_url)
+    wait_for_badge_text(driver, url, "UP")
+
+    def _uptime_rendered(d):
+        cells = row_cells(d, url)
+        if not cells:
+            return False
+        chip = cells[COL_UPTIME].find_elements(By.CSS_SELECTOR, ".uptime-chip")
+        return bool(chip) and re.fullmatch(r"\d+(\.\d+)?%", chip[0].text.strip())
+
+    WebDriverWait(driver, POLL_TIMEOUT, ignored_exceptions=IGNORED).until(
+        _uptime_rendered, message="uptime chip never showed a percentage"
+    )
+    ok_ticks = row_cells(driver, url)[COL_UPTIME].find_elements(By.CSS_SELECTOR, ".tick.ok")
+    assert ok_ticks, "expected at least one green tick for an UP monitor"
+
+
+def test_sse_live_indicator_and_summary_chips(driver, ui_url, api, marker):
+    """Round-3 SSE: the header indicator reports 'live' (EventSource connected
+    through nginx), and the summary chips reflect at least one UP monitor."""
+    url = healthy_url(marker)
+    status, _ = api.create_monitor(url, name="e2e-healthy")
+    assert status in (201, 409), f"unexpected setup status {status}"
+
+    open_dashboard(driver, ui_url)
+
+    WebDriverWait(driver, POLL_TIMEOUT, ignored_exceptions=IGNORED).until(
+        lambda d: "live"
+        in d.find_element(By.CSS_SELECTOR, ".live-indicator").text.strip().lower(),
+        message="live indicator never reported 'live' — SSE stream not connected",
+    )
+
+    def _up_chip(d):
+        chips = d.find_elements(By.CSS_SELECTOR, ".summary .chip.up")
+        return chips and re.fullmatch(r"\d+ up", chips[0].text.strip())
+
+    WebDriverWait(driver, POLL_TIMEOUT, ignored_exceptions=IGNORED).until(
+        _up_chip, message="summary chip with an UP count never appeared"
+    )
 
 
 def test_delete_removes_row(driver, ui_url, api, marker):

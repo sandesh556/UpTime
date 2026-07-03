@@ -5,15 +5,18 @@ and every quality bar set by me, the typing and iteration done by an AI pair wor
 under those decisions.
 
 **TL;DR** — I drove [Claude Code](https://claude.com/claude-code) in its multi-agent
-mode through **two rounds**. Round 1: one orchestrator fanned out **3 parallel builder
+mode through **three rounds**. Round 1: one orchestrator fanned out **3 parallel builder
 agents** (backend / frontend / infra+docs) against a system contract derived from my
 design decisions, then **4 parallel adversarial reviewer agents** produced 17 structured
 findings — including a genuine "this documented command crashes" bug — all fixed before
 `docker compose up` ever ran; the stack then passed end-to-end verification first try.
 Round 2, after I reviewed the result and set a hardening bar: ESLint, Ruff, Vitest,
-SonarQube (quality gate green, 0 bugs / 0 vulnerabilities / 0 smells), a Selenium
-browser E2E suite (6/6), and a k6 load test (≈90 req/s sustained, 0 failures,
-dashboard p95 111 ms).
+SonarQube, a Selenium browser E2E suite, and a k6 load test. Round 3, features I chose
+from a trade-off menu: 24h-uptime chips, check-history tick-bars, per-monitor intervals,
+webhook alerts on state flips, and SSE live updates — each re-verified through the whole
+pipeline. Final state: **100 unit/integration tests, Selenium 8/8, k6 0 failures
+(dashboard p95 38.6 ms), SonarQube quality gate green — 0 bugs / 0 vulnerabilities /
+0 smells / 95.8% coverage.**
 
 ---
 
@@ -24,11 +27,12 @@ dashboard p95 111 ms).
 | Assistant | **Claude Code** (Anthropic's CLI agent), one interactive session end-to-end |
 | Models | Claude **Opus 4.8 (1M context)** / **Fable 5** as the orchestrator; all sub-agents inherited the same model |
 | Modes used | *Plan mode* (read-only exploration before any code), *ultracode* effort (multi-agent workflow orchestration), background tasks (Docker installs, image builds, SonarQube boot and scans ran while agents wrote code) |
-| Sub-agents | 11 total: 3 builders + 4 adversarial reviewers (round 1), 3 quality agents + 1 Selenium author (round 2), as scripted workflows with structured JSON outputs |
+| Sub-agents | 15 total: 3 builders + 4 adversarial reviewers (round 1), 3 quality agents + 1 Selenium author (round 2), 2 feature builders + 2 coverage/test agents (round 3), as scripted workflows with structured JSON outputs |
 
 Build-workflow stats: round 1 — 7 agents, 173 tool calls, ~275k tokens, ~12 min wall
-clock; round 2 — 4 agents, ~99 tool calls, ~141k tokens, ~5 min. Everything else
-(fixes, verification, scans, load tests) ran in the orchestrator loop.
+clock; round 2 — 4 agents, ~99 tool calls, ~141k tokens, ~5 min; round 3 — 4 agents,
+~131 tool calls, ~239k tokens, ~11 min. Everything else (fixes, verification, scans,
+load tests, webhook/SSE live testing) ran in the orchestrator loop.
 
 The environment had a wrinkle worth logging: **the machine had no Docker at all**.
 Claude flagged it as a blocker against the "spins up out of the box" grading criterion
@@ -50,7 +54,8 @@ them went **against** its recommendation — the design is mine, not autocomplet
 | Real-time model | polling 5 s · SSE · WebSockets | **Polling** | stateless, proxy-friendly; checks land at ≥10 s granularity anyway — SSE is round-2 work, WebSockets is overkill for one-way data |
 | Container runtime | Colima · Docker Desktop · OrbStack | **Colima** | headless, scriptable, no license/GUI friction on my machine |
 | Quality bar (round 2) | — (my directive, see §4) | **ESLint + backend lint + SonarQube + unit tests both sides + independent E2E + load test** | an MVP you can't lint, gate, and load-test isn't done |
-| Scope guards | — | **strict MVP**: no auth, no Alembic, no queue/Redis; scalability documented as trade-offs in the README instead of built | the brief explicitly grades pragmatism over architecture astronautics |
+| Feature scope (round 3) | demo polish · webhook alerts · ship as-is · SSE (each with cost/signal trade-offs) | **polish + webhooks + SSE** (declined nothing-else) | features that consume existing unused backend capability + the one product-defining metric (uptime %) + the documented SSE upgrade path — no new architecture |
+| Scope guards | — | **strict MVP otherwise**: no auth, no Alembic, no queue/Redis; scalability documented as trade-offs in the README instead of built | the brief explicitly grades pragmatism over architecture astronautics |
 
 Downstream design followed from those calls: Postgres⇒`DISTINCT ON` latest-check
 queries and the RDS box in `deploy/main.tf`; polling⇒no CORS (same-origin via nginx
@@ -88,7 +93,19 @@ one authoritative SYSTEM CONTRACT written first
         │
         ▼
 SonarQube boot+scan · Selenium suite (agent-written, orchestrator re-verified)
-· k6 load test at the brief's scale · final rescan: gate green, 0 open issues
+· k6 load test at the brief's scale
+        │
+        ▼  my feature call: polish + webhooks + SSE (from a trade-off menu)
+        ├─► agent: backend features (uptime %, history, webhooks, SSE)  [parallel]
+        └─► agent: frontend features (tick-bars, chips, live indicator)
+        │
+        ▼  coverage gate pushback (57% → 80% needed on new code)
+        ├─► agent: DB-backed API integration tests (in-container)      [parallel]
+        └─► agent: App.vue component tests (fake EventSource + timers)
+        │
+        ▼
+full re-verification: 100 tests · Selenium 8/8 · k6 re-run · live webhook
+flip test (up→down→up) · SSE stream test — final gate green, 0 open issues
 ```
 
 The single most useful trick: **writing the contract before spawning any agent.**
@@ -127,6 +144,12 @@ That last one shaped real engineering choices: the load test pings an **internal
 nginx container** on the compose network instead of hammering external sites, and
 SonarQube (2.1 GB) and the Selenium browser (0.5 GB) were stopped the moment their
 results were recorded.
+
+Round 3 opened with me asking the honest product question and getting a trade-off
+menu back (I picked three of four options; "is it too simple?" got a straight
+"simplicity is the grading criterion — here's the smart middle" answer):
+
+> "Now what else can we add as features here? is it too simple?"
 
 ### The contract prompt (excerpt — the part that did the heavy lifting)
 
@@ -277,11 +300,34 @@ through nginx again.
   the issue, and a comment added in code. Final rescan: quality gate green,
   0 bugs / 0 vulnerabilities / 0 smells / 0 open issues.
 
+### ⑦ Round 3: the new table column silently broke the E2E suite
+
+The feature agents added an "Uptime (24h)" column to the dashboard table — correct
+per contract — but the Selenium suite addressed cells by **hard-coded column index**
+(`COL_RESPONSE = 3`), so the response-time assertion would now silently read the HTTP
+code cell and fail. Neither feature agent could have caught it (the e2e suite was
+outside both of their scopes); it surfaced in the orchestrator's re-read of the suite
+before the re-run. Fixed by re-deriving the index constants (now 7 columns) and adding
+two new browser tests for the tick-bars and the SSE "live" indicator. Lesson: parallel
+agents with clean scope boundaries still need one context that has read *everything*.
+
+### ⑧ Round 3: coverage.py silently lied about async coverage
+
+The integration-test agent's biggest find wasn't a code bug but a **toolchain trap**:
+with coverage.py's default core on Python 3.12, line events in coroutine frames resumed
+by Starlette/FastAPI get silently lost — route handlers reported only their first
+statement (routes.py stuck at 57%) even though the tests demonstrably executed them
+(201/409/422/204 responses all asserted). The agent proved it with a standalone probe
+(same run: default core 52% vs `COVERAGE_CORE=sysmon` 83%) and the sysmon requirement
+is now documented in `sonar-project.properties`. Without that find, the quality gate
+would have "failed" on coverage that actually existed.
+
 No hallucinated libraries anywhere — the failure mode of current models is subtler:
 code that *reads* correct and passes a smoke test, with bugs hiding in tool semantics
 (`pytest` vs `python -m pytest`), resource lifetimes (a connection held across a slow
-await), and infra behaviors (nginx DNS pinning). That's exactly why the review stages
-were adversarial and multi-lens rather than "LGTM".
+await), infra behaviors (nginx DNS pinning), and even the measuring instruments
+themselves (⑧). That's exactly why the review stages were adversarial and multi-lens
+rather than "LGTM".
 
 ## 6. What was verified, not assumed
 
@@ -297,16 +343,18 @@ Round 1, on a clean `docker compose up --build` (fresh volume):
   DELETE → 204 then 404; cascade delete ✔
 - `docker compose restart backend` → API still reachable through nginx ✔
 
-Round 2 (every agent claim re-run independently by the orchestrator before commit):
+Rounds 2–3 (every agent claim re-run independently by the orchestrator before commit):
 
 | Check | Result |
 |---|---|
-| Backend unit tests (in-container) | **20/20** (`docker compose exec backend pytest`) |
-| Frontend unit tests (Vitest) | **20/20** in 4 files, incl. both regression tests from §5 |
-| ESLint / Ruff / ruff format | 0 problems / all checks passed / all formatted |
-| SonarQube (final rescan) | **Quality gate PASSED** — 0 bugs, 0 vulnerabilities, 0 code smells, 0 duplication, 50.4% coverage on 853 NCLOC, coverage wired from pytest-cov + Vitest lcov |
-| Selenium E2E (dockerized Chromium) | **6/6**: dashboard load, healthy URL PENDING→UP via live polling (no reload), broken URL → DOWN + error tooltip, duplicate → inline 409 error, schemeless auto-prefix, delete via confirm() dialog. Written by an agent, then re-run independently — 6/6 again |
-| k6 load test (through the real nginx proxy) | **5,498 requests, ~90 req/s sustained, 0 failed**; dashboard p95 111 ms (threshold 200), history p95 225 ms, churn p95 232 ms (thresholds 400); 50 concurrent dashboard pollers + 10 history readers + POST/DELETE churn against 31 monitors; backend peaked at 48% CPU / 77 MB in a 4-CPU VM |
+| Backend tests (in-container) | **57/57** (`docker compose exec backend pytest`) — pure-logic + DB-backed API integration + failure paths; **95% coverage** (routes 96%, checker/db/models/schemas 100%) |
+| Frontend unit tests (Vitest) | **43/43** in 6 files — incl. App.vue at 100% via a fake EventSource (SSE debounce, live/polling fallback, unmount cleanup) and both round-1 regression tests |
+| ESLint / Ruff / ruff format | 0 problems / all checks passed / all formatted — re-verified after every round |
+| SonarQube (final scan) | **Quality gate PASSED** — 0 bugs, 0 vulnerabilities, 0 code smells, 0 duplication, **95.8% coverage / 97.6% on new code** across 1,221 NCLOC |
+| Selenium E2E (dockerized Chromium) | **8/8**: the original six flows + round-3 assertions — uptime chip renders a percentage with green ticks, and the header indicator reports **"live"**, proving the SSE stream connects in a real browser through nginx |
+| Webhook alerts (live test) | Registered a monitor against a stoppable internal target with `WEBHOOK_URL` pointed at a logging container; stopped/started the target: both `monitor.state_changed` payloads received — `up → down` (with the DNS error) and `down → up` (status 200) |
+| SSE (live test) | `curl -N /api/events` through nginx while registering a monitor: `created` event then the immediate-first-check `check` event ~1 s later |
+| k6 load test (round-3 re-run, through nginx) | **~90 req/s sustained, 0 failed**; dashboard p95 **38.6 ms**, history p95 84.6 ms, churn p95 45.5 ms — with the heavier payload (20 embedded recent checks × 31 monitors); round-2 baseline was p95 111 ms |
 
 The load test models the brief's stated scale honestly: ~30 monitored URLs on 60 s
 intervals (seeded against an internal nginx target so no external site gets hammered),
@@ -317,9 +365,10 @@ with the dashboard read path pushed well past realistic viewer counts.
 - **Mine:** the system design decisions and their rationale (§2 — including two
   overrides of the AI's recommendations), the infra runtime choice, the review
   checkpoint that held the push, the entire round-2 quality bar (lint, SonarQube,
-  unit tests, independent E2E, load test — §4 directives), the scalability &
-  trade-offs analysis now in the README, resource discipline on the host machine,
-  and final sign-off on what ships.
+  unit tests, independent E2E, load test — §4 directives), the round-3 feature
+  selection from a cost/signal trade-off menu, the scalability & trade-offs analysis
+  now in the README, resource discipline on the host machine, and final sign-off on
+  what ships.
 - **The AI's:** ~100% of the typing — code, configs, tests, docs — plus the
   multi-agent review choreography and the first round of its own bug-hunting.
 - For code I don't write daily (the Vue layer), the review-then-verify loop mattered
@@ -330,6 +379,8 @@ with the dashboard read path pushed well past realistic viewer counts.
   contract they share, and reviewers with narrow adversarial lenses found real bugs
   a single "review this repo" pass plausibly wouldn't have (finding ① came with an
   empirical repro).
-- With more time: SSE for push updates, retention policy for the checks table, and a
-  seeded demo mode. All cut deliberately — the brief said strict MVP, and the README's
-  trade-offs section documents the upgrade paths instead.
+- With more time: a retention/roll-up policy for the checks table, Postgres
+  LISTEN/NOTIFY fan-out so SSE survives multiple backend replicas, and a seeded demo
+  mode. All cut deliberately — the brief said strict MVP, and the README's trade-offs
+  section documents each upgrade path instead. (SSE itself started on that list and
+  graduated into round 3 — the pattern working as intended.)
