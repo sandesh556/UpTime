@@ -1,6 +1,7 @@
 """REST API routes (all mounted under /api)."""
 
 import asyncio
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
@@ -38,6 +39,10 @@ async def get_session():
         yield session
 
 
+# FastAPI's Annotated dependency style: declared once, reused by every route.
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
+
+
 def _to_status(monitor: Monitor, latest: "Check | None") -> MonitorStatus:
     """Merge a monitor with its latest check into the API response shape."""
     if latest is None:
@@ -66,7 +71,7 @@ async def health() -> dict:
 
 
 @router.get("/monitors", response_model=list[MonitorStatus])
-async def list_monitors(session: AsyncSession = Depends(get_session)):
+async def list_monitors(session: SessionDep):
     monitors = (
         (await session.execute(select(Monitor).order_by(Monitor.created_at, Monitor.id)))
         .scalars()
@@ -91,10 +96,13 @@ async def list_monitors(session: AsyncSession = Depends(get_session)):
     return [_to_status(m, latest_by_monitor.get(m.id)) for m in monitors]
 
 
-@router.post("/monitors", response_model=MonitorStatus, status_code=status.HTTP_201_CREATED)
-async def create_monitor(
-    payload: MonitorCreate, session: AsyncSession = Depends(get_session)
-):
+@router.post(
+    "/monitors",
+    response_model=MonitorStatus,
+    status_code=status.HTTP_201_CREATED,
+    responses={409: {"description": "This URL is already registered"}},
+)
+async def create_monitor(payload: MonitorCreate, session: SessionDep):
     duplicate = (
         await session.execute(select(Monitor.id).where(Monitor.url == payload.url))
     ).scalar_one_or_none()
@@ -104,17 +112,16 @@ async def create_monitor(
     monitor = Monitor(
         url=payload.url,
         name=payload.name,
-        interval_seconds=payload.interval_seconds
-        or settings.default_check_interval_seconds,
+        interval_seconds=payload.interval_seconds or settings.default_check_interval_seconds,
     )
     session.add(monitor)
     try:
         await session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         # Two concurrent POSTs can both pass the pre-check; the unique
         # constraint is the real guarantee, so map its violation to 409 too.
         await session.rollback()
-        raise HTTPException(status_code=409, detail="This URL is already registered")
+        raise HTTPException(status_code=409, detail="This URL is already registered") from exc
     await session.refresh(monitor)  # pick up server-generated created_at
 
     # Fire the first check immediately (in the background) so the dashboard
@@ -124,11 +131,15 @@ async def create_monitor(
     return _to_status(monitor, None)
 
 
-@router.get("/monitors/{monitor_id}/checks", response_model=list[CheckOut])
+@router.get(
+    "/monitors/{monitor_id}/checks",
+    response_model=list[CheckOut],
+    responses={404: {"description": "Monitor not found"}},
+)
 async def list_checks(
     monitor_id: int,
-    limit: int = Query(default=50),
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
+    limit: Annotated[int, Query()] = 50,
 ):
     monitor = await session.get(Monitor, monitor_id)
     if monitor is None:
@@ -150,8 +161,12 @@ async def list_checks(
     return checks
 
 
-@router.delete("/monitors/{monitor_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_monitor(monitor_id: int, session: AsyncSession = Depends(get_session)):
+@router.delete(
+    "/monitors/{monitor_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={404: {"description": "Monitor not found"}},
+)
+async def delete_monitor(monitor_id: int, session: SessionDep):
     monitor = await session.get(Monitor, monitor_id)
     if monitor is None:
         raise HTTPException(status_code=404, detail="Monitor not found")

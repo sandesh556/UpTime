@@ -9,6 +9,10 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    # Default DSN targets the docker-compose dev database (throwaway
+    # credentials, container not exposed to the host). Any real deployment
+    # overrides DATABASE_URL from a secret store — see deploy/main.tf, where
+    # it's injected from an SSM SecureString at task start.
     database_url: str = "postgresql+asyncpg://uptime:uptime@db:5432/uptime"
     check_tick_seconds: int = 10
     default_check_interval_seconds: int = 60

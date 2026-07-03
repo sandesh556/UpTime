@@ -39,9 +39,7 @@ async def init_db() -> None:
             logger.info("Database schema ready (attempt %d)", attempt)
             return
         except Exception as exc:
-            logger.warning(
-                "Database not ready (attempt %d/%d): %s", attempt, max_attempts, exc
-            )
+            logger.warning("Database not ready (attempt %d/%d): %s", attempt, max_attempts, exc)
             if attempt == max_attempts:
                 raise
             await asyncio.sleep(1)

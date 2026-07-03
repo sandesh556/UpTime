@@ -11,7 +11,6 @@ from pydantic import ValidationError
 from app import checker
 from app.schemas import MonitorCreate
 
-
 # --- classify(): the up/down boundary ---------------------------------------
 
 
@@ -70,9 +69,7 @@ def test_perform_check_bad_status(monkeypatch):
 
 
 def test_perform_check_exception(monkeypatch):
-    monkeypatch.setattr(
-        checker, "_client", _FakeClient(exc=ConnectionError("connection refused"))
-    )
+    monkeypatch.setattr(checker, "_client", _FakeClient(exc=ConnectionError("connection refused")))
     result = asyncio.run(checker.perform_check("https://unreachable.invalid"))
     assert result["ok"] is False
     assert result["status_code"] is None
@@ -81,9 +78,7 @@ def test_perform_check_exception(monkeypatch):
 
 
 def test_perform_check_error_is_truncated(monkeypatch):
-    monkeypatch.setattr(
-        checker, "_client", _FakeClient(exc=RuntimeError("x" * 1000))
-    )
+    monkeypatch.setattr(checker, "_client", _FakeClient(exc=RuntimeError("x" * 1000)))
     result = asyncio.run(checker.perform_check("https://example.com"))
     assert result["ok"] is False
     assert len(result["error"]) <= 300
@@ -96,6 +91,22 @@ def test_perform_check_error_is_truncated(monkeypatch):
 def test_monitor_create_accepts_http_and_https():
     assert MonitorCreate(url="https://example.com").url == "https://example.com"
     assert MonitorCreate(url="http://example.com").url == "http://example.com"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "HTTP://example.com",
+        "HTTPS://example.com",
+        "HttpS://example.com",
+        "hTTp://example.com",
+    ],
+)
+def test_monitor_create_accepts_uppercase_schemes(url):
+    # Regression: the validator once matched only lowercase "http(s)://" and
+    # rejected these with a 422. RFC 3986 says schemes are case-insensitive,
+    # so uppercase/mixed-case schemes must be accepted (and kept verbatim).
+    assert MonitorCreate(url=url).url == url
 
 
 def test_monitor_create_strips_whitespace():
@@ -116,10 +127,7 @@ def test_monitor_create_rejects_other_schemes():
 
 def test_monitor_create_interval_bounds():
     assert MonitorCreate(url="https://a.com", interval_seconds=10).interval_seconds == 10
-    assert (
-        MonitorCreate(url="https://a.com", interval_seconds=3600).interval_seconds
-        == 3600
-    )
+    assert MonitorCreate(url="https://a.com", interval_seconds=3600).interval_seconds == 3600
     with pytest.raises(ValidationError):
         MonitorCreate(url="https://a.com", interval_seconds=9)
     with pytest.raises(ValidationError):

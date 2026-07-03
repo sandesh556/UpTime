@@ -27,9 +27,7 @@ class Monitor(Base):
     interval_seconds: Mapped[int] = mapped_column(
         Integer, nullable=False, default=60, server_default=text("60")
     )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     # passive_deletes lets the database's ON DELETE CASCADE do the work
     # instead of the ORM loading every child row just to delete it.
@@ -55,8 +53,6 @@ class Check(Base):
     response_time_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     ok: Mapped[bool] = mapped_column(Boolean, nullable=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    checked_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     monitor: Mapped["Monitor"] = relationship(back_populates="checks")

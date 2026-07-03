@@ -7,7 +7,7 @@ event loop) and reused for every check so we get connection pooling for free.
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 from sqlalchemy import func, select
@@ -61,7 +61,7 @@ async def perform_check(url: str) -> dict:
         response = await client.get(url)
     except Exception as exc:
         # DNS failure, connection refused, timeout, TLS error, ...
-        message = "{}: {}".format(type(exc).__name__, exc)[:_ERROR_MAX_LEN]
+        message = f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_LEN]
         return {
             "status_code": None,
             "response_time_ms": None,
@@ -99,7 +99,7 @@ async def check_monitor(monitor_id: int, url: str) -> None:
 
 async def _run_due_checks() -> None:
     """Find due monitors in one query and check them concurrently."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # One aggregate query: each monitor's id, url, interval, and latest check
     # time. The session is closed before any HTTP work starts so checks never
@@ -121,8 +121,7 @@ async def _run_due_checks() -> None:
     due = [
         (monitor_id, url)
         for monitor_id, url, interval_seconds, last_checked_at in rows
-        if last_checked_at is None
-        or (now - last_checked_at).total_seconds() >= interval_seconds
+        if last_checked_at is None or (now - last_checked_at).total_seconds() >= interval_seconds
     ]
     if not due:
         return
