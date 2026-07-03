@@ -18,6 +18,9 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql+asyncpg://uptime:uptime@db:5432/uptime
+      # Optional: POST a JSON alert here whenever a monitor flips up<->down,
+      # e.g. WEBHOOK_URL=https://webhook.site/<id> docker compose up -d
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
     ports:
       - "8000:8000"
     depends_on:
