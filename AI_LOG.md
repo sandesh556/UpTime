@@ -35,7 +35,7 @@ clock; round 2 — 4 agents, ~99 tool calls, ~141k tokens, ~5 min; round 3 — 4
 load tests, webhook/SSE live testing) ran in the orchestrator loop.
 
 The environment had a wrinkle worth logging: **the machine had no Docker at all**.
-Claude flagged it as a blocker against the "spins up out of the box" grading criterion
+Claude flagged it as a blocker against the "spins up out of the box" requirement
 and proposed options; I picked **Colima** (headless, open-source) over Docker Desktop,
 and it installed and started the runtime in the background while the builder agents
 were still writing code.
@@ -55,7 +55,7 @@ them went **against** its recommendation — the design is mine, not autocomplet
 | Container runtime | Colima · Docker Desktop · OrbStack | **Colima** | headless, scriptable, no license/GUI friction on my machine |
 | Quality bar (round 2) | — (my directive, see §4) | **ESLint + backend lint + SonarQube + unit tests both sides + independent E2E + load test** | an MVP you can't lint, gate, and load-test isn't done |
 | Feature scope (round 3) | demo polish · webhook alerts · ship as-is · SSE (each with cost/signal trade-offs) | **polish + webhooks + SSE** (declined nothing-else) | features that consume existing unused backend capability + the one product-defining metric (uptime %) + the documented SSE upgrade path — no new architecture |
-| Scope guards | — | **strict MVP otherwise**: no auth, no Alembic, no queue/Redis; scalability documented as trade-offs in the README instead of built | the brief explicitly grades pragmatism over architecture astronautics |
+| Scope guards | — | **strict MVP otherwise**: no auth, no Alembic, no queue/Redis; scalability documented as trade-offs in the README instead of built | the requirements explicitly favour pragmatism over architecture astronautics |
 
 Downstream design followed from those calls: Postgres⇒`DISTINCT ON` latest-check
 queries and the RDS box in `deploy/main.tf`; polling⇒no CORS (same-origin via nginx
@@ -64,7 +64,7 @@ proxy); FastAPI⇒lifespan-managed scheduler task.
 ## 3. How the build was orchestrated
 
 ```
-me: assignment PDF + "enter ultra plan mode"
+me: requirements PDF + "enter ultra plan mode"
         │
         ▼
 plan mode (read-only)  ──►  design decisions back to me (§2)
@@ -81,7 +81,7 @@ one authoritative SYSTEM CONTRACT written first
         ├─► reviewer: cross-component contract consistency
         ├─► reviewer: backend runtime correctness (async traps)   [parallel]
         ├─► reviewer: "would docker compose up work first try?"
-        └─► reviewer: README accuracy for an evaluator following it verbatim
+        └─► reviewer: README accuracy for a reader following it verbatim
         │
         ▼
 17 findings → deduped to 12 fixes → docker compose up --build → E2E passed first try
@@ -93,7 +93,7 @@ one authoritative SYSTEM CONTRACT written first
         │
         ▼
 SonarQube boot+scan · Selenium suite (agent-written, orchestrator re-verified)
-· k6 load test at the brief's scale
+· k6 load test at the target scale
         │
         ▼  my feature call: polish + webhooks + SSE (from a trade-off menu)
         ├─► agent: backend features (uptime %, history, webhooks, SSE)  [parallel]
@@ -116,11 +116,12 @@ contract*, not against each other's opinions.
 
 ## 4. The prompts that shipped it
 
-### The kickoff (raw, verbatim)
+### The kickoff
 
-My entire first prompt was the recruiter email pasted as-is, plus:
+My entire first prompt was the requirements shared with me, passed as a PDF, plus one
+instruction:
 
-> `/Users/sandeshmenath/Downloads/MTS Backend AIAssignment.pdf  enter ultra plan mode`
+> `<requirements PDF>  enter ultra plan mode`
 
 Claude read the PDF itself, entered plan mode, inspected the empty repo, and came back
 with the §2 design questions instead of code — which is exactly what I wanted from it.
@@ -147,7 +148,7 @@ results were recorded.
 
 Round 3 opened with me asking the honest product question and getting a trade-off
 menu back (I picked three of four options; "is it too simple?" got a straight
-"simplicity is the grading criterion — here's the smart middle" answer):
+"simplicity is what the requirements value — here's the smart middle" answer):
 
 > "Now what else can we add as features here? is it too simple?"
 
@@ -178,8 +179,8 @@ MonitorStatus: {"id":1,"url":"...","name":"...","interval_seconds":60,
  "last_error":null|"<msg>"}
 ## Hard rules for every agent
 - Write files ONLY inside your assigned paths. NEVER run git. NEVER run docker.
-- Keep it beautifully simple: MVP graded on clean, working end-to-end code.
-  No auth, no alembic, no redis, no celery.
+- Keep it beautifully simple: an MVP judged on clean, working end-to-end
+  code. No auth, no alembic, no redis, no celery.
 ```
 
 ### The backend builder prompt (excerpt)
@@ -238,8 +239,8 @@ The builder wrote a perfectly reasonable-looking README line —
 `conftest.py`/`pytest.ini` anywhere, and the Dockerfile only copied `app/` and
 `tests/`. One reviewer even reproduced it empirically with pytest 8 in an identical
 layout before reporting. The app itself ran fine (uvicorn adds cwd), so this would
-have survived every smoke test — and blown up only when *the evaluator* ran the
-README's test command.
+have survived every smoke test — and blown up only when *someone else* ran the
+README's test command on their machine.
 
 **Fix:** a root `backend/conftest.py` (with a comment explaining why it exists) +
 `COPY conftest.py .` in the Dockerfile — keeping the nicer bare `pytest` command.
@@ -356,7 +357,7 @@ Rounds 2–3 (every agent claim re-run independently by the orchestrator before 
 | SSE (live test) | `curl -N /api/events` through nginx while registering a monitor: `created` event then the immediate-first-check `check` event ~1 s later |
 | k6 load test (round-3 re-run, through nginx) | **~90 req/s sustained, 0 failed**; dashboard p95 **38.6 ms**, history p95 84.6 ms, churn p95 45.5 ms — with the heavier payload (20 embedded recent checks × 31 monitors); round-2 baseline was p95 111 ms |
 
-The load test models the brief's stated scale honestly: ~30 monitored URLs on 60 s
+The load test models the stated target scale honestly: ~30 monitored URLs on 60 s
 intervals (seeded against an internal nginx target so no external site gets hammered),
 with the dashboard read path pushed well past realistic viewer counts.
 
@@ -381,6 +382,6 @@ with the dashboard read path pushed well past realistic viewer counts.
   empirical repro).
 - With more time: a retention/roll-up policy for the checks table, Postgres
   LISTEN/NOTIFY fan-out so SSE survives multiple backend replicas, and a seeded demo
-  mode. All cut deliberately — the brief said strict MVP, and the README's trade-offs
-  section documents each upgrade path instead. (SSE itself started on that list and
-  graduated into round 3 — the pattern working as intended.)
+  mode. All cut deliberately — the requirements said strict MVP, and the README's
+  trade-offs section documents each upgrade path instead. (SSE itself started on that
+  list and graduated into round 3 — the pattern working as intended.)

@@ -147,7 +147,7 @@ For a real deployment I'd keep the same three-piece shape and let AWS run it: bo
 
 ## Scalability & trade-offs
 
-Every choice below was made deliberately for the brief's scale (a few dozen URLs, checked
+Every choice below was made deliberately for the target scale (a few dozen URLs, checked
 every minute or so ≈ 0.5 checks/sec) — with a concrete upgrade path for when it's outgrown:
 
 - **In-process scheduler** (an asyncio task inside the API process): zero extra moving
