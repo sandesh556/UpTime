@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     check_tick_seconds: int = 10
     default_check_interval_seconds: int = 60
     http_timeout_seconds: float = 10
+    # Webhook alerts on up/down transitions (WEBHOOK_URL). Empty = feature off.
+    webhook_url: str = ""
 
 
 settings = Settings()

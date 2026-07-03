@@ -30,8 +30,19 @@ class MonitorCreate(BaseModel):
         return value
 
 
+class CheckBrief(BaseModel):
+    """Compact check summary embedded in the monitor list (drives the tick-bar)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    ok: bool
+    status_code: int | None
+    response_time_ms: float | None
+    checked_at: datetime
+
+
 class MonitorStatus(BaseModel):
-    """A monitor plus a summary of its most recent check."""
+    """A monitor plus a summary of its recent checks."""
 
     id: int
     url: str
@@ -43,6 +54,11 @@ class MonitorStatus(BaseModel):
     last_response_time_ms: float | None
     last_checked_at: datetime | None
     last_error: str | None
+    # Percentage of ok checks in the trailing 24h, one decimal (e.g. 99.6);
+    # None when the window holds no checks (fresh monitor).
+    uptime_24h: float | None = None
+    # Up to the 20 most recent checks, oldest -> newest.
+    recent_checks: list[CheckBrief] = Field(default_factory=list)
 
 
 class CheckOut(BaseModel):
